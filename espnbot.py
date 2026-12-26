@@ -25,9 +25,8 @@ EMOJI_SIRENA = "sirena"        # nombre del emoji del servidor (si no existe usa
 
 CARPETA = Path(__file__).parent
 DATOS = CARPETA / "fichajes.json"
-EQUIPOS = CARPETA / "equipos.json"
 MERCADO = CARPETA / "mercado.json"
-ESCUDOS = CARPETA / "escudos"
+PREFIJO = "⚽ "                 # los roles de clubes empiezan así
 
 
 def cargar(archivo: Path) -> dict:
@@ -42,34 +41,25 @@ def guardar(archivo: Path = DATOS, datos: dict | None = None) -> None:
 
 
 pendientes: dict = cargar(DATOS)
-equipos: dict = cargar(EQUIPOS)    # {server: {nombre en minúscula: {nombre, rol, escudo}}}
 mercado: dict = cargar(MERCADO)    # {server: abierto}
 
 
-def equipos_de(guild_id: int) -> dict:
-    return equipos.get(str(guild_id), {})
+def roles_de_clubes(guild: discord.Guild) -> list:
+    """Los clubes son los roles "⚽ Nombre" sin permisos: se guardan en Discord."""
+    return [r for r in guild.roles if r.name.startswith(PREFIJO) and r.permissions.value == 0]
 
 
-def buscar_equipo(guild_id: int, nombre: str):
-    return equipos_de(guild_id).get(nombre.strip().casefold())
+def nombre_club(rol: discord.Role) -> str:
+    return rol.name.removeprefix(PREFIJO)
+
+
+def buscar_club(guild: discord.Guild, nombre: str):
+    buscado = nombre.strip().casefold()
+    return discord.utils.find(lambda r: nombre_club(r).casefold() == buscado, roles_de_clubes(guild))
 
 
 def mercado_abierto(guild_id: int) -> bool:
     return mercado.get(str(guild_id), True)
-
-
-def lista_equipos(guild_id: int) -> str:
-    return ", ".join(e["nombre"] for e in equipos_de(guild_id).values())[:1500] or "todavía no hay equipos"
-
-
-def poner_escudo(embed: discord.Embed, equipo: dict) -> dict:
-    """Agrega el escudo al embed y devuelve los argumentos extra para send()."""
-    if equipo.get("escudo"):
-        ruta = ESCUDOS / equipo["escudo"]
-        if ruta.exists():
-            embed.set_thumbnail(url=f"attachment://{ruta.name}")
-            return {"file": discord.File(ruta, filename=ruta.name)}
-    return {}
 
 
 def limpio(texto: str) -> str:
@@ -160,13 +150,12 @@ class BotonFichaje(discord.ui.DynamicItem[discord.ui.Button],
             try:
                 guild = bot.get_guild(pedido["guild"])
                 canal = canal_mercado(guild) if guild else None
-                equipo = equipos_de(pedido["guild"]).get(pedido["equipo"].casefold())
-                rol = guild.get_role(equipo["rol"]) if guild and equipo else None
-                if canal is None or rol is None:
-                    raise ValueError("falta el canal o el equipo")
+                if canal is None:
+                    raise ValueError("falta el canal")
                 miembro = await guild.fetch_member(pedido["jugador"])
-                ids = {e["rol"] for e in equipos_de(guild.id).values()}
-                viejos = [r for r in miembro.roles if r.id in ids and r != rol]
+                rol = buscar_club(guild, pedido["equipo"]) or await guild.create_role(
+                    name=PREFIJO + pedido["equipo"], permissions=discord.Permissions.none(), hoist=True)
+                viejos = [r for r in roles_de_clubes(guild) if r in miembro.roles and r != rol]
                 ya_lo_tenia = rol in miembro.roles
                 await miembro.add_roles(rol, reason="Fichaje aceptado")
                 if viejos:  # un jugador, un solo equipo
@@ -174,12 +163,12 @@ class BotonFichaje(discord.ui.DynamicItem[discord.ui.Button],
 
                 embed = discord.Embed(title="✍️ ¡FICHAJE CONFIRMADO! ⚽", color=0x2ECC71,
                                       timestamp=discord.utils.utcnow())
-                embed.description = f"{miembro.mention} es nuevo jugador de **{equipo['nombre']}** 🔥"
-                embed.add_field(name="🛡️ Equipo", value=equipo["nombre"])
+                embed.description = f"{miembro.mention} es nuevo jugador de **{pedido['equipo']}** 🔥"
+                embed.add_field(name="🛡️ Equipo", value=pedido["equipo"])
                 embed.add_field(name="📝 Contrato", value=pedido["contrato"])
                 embed.set_footer(text="ESPN Haxball • Mercado de pases")
                 try:
-                    await canal.send(miembro.mention, embed=embed, **poner_escudo(embed, equipo),
+                    await canal.send(miembro.mention, embed=embed,
                                      allowed_mentions=discord.AllowedMentions(users=True))
                 except discord.HTTPException:
                     if not ya_lo_tenia:
@@ -189,7 +178,7 @@ class BotonFichaje(discord.ui.DynamicItem[discord.ui.Button],
                     raise
             except (discord.HTTPException, ValueError):
                 pendientes[self.pedido_id] = pedido
-                await interaction.followup.send("❌ No pude completar el fichaje. Revisá que el jugador siga en el server, que el equipo exista, el canal de mercado y que mi rol esté arriba de los de equipos.")
+                await interaction.followup.send("❌ No pude completar el fichaje. Revisá que el jugador siga en el server, el canal de mercado, que tenga Gestionar roles y que mi rol esté arriba de los de clubes.")
                 return
 
         guardar()
@@ -214,21 +203,23 @@ class FicharModal(discord.ui.Modal, title="✍️ Pedido de fichaje"):
         if not mercado_abierto(interaction.guild_id):
             await interaction.followup.send("🔒 El mercado de pases está cerrado.", ephemeral=True)
             return
-        equipo = buscar_equipo(interaction.guild_id, self.equipo.value)
-        if equipo is None:
-            await interaction.followup.send(f"❌ Ese equipo no existe. Equipos: {lista_equipos(interaction.guild_id)}",
-                                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        nombre = limpio(self.equipo.value)
+        if not nombre:
+            await interaction.followup.send("❌ Escribí el nombre del club.", ephemeral=True)
             return
-        if jugador.get_role(equipo["rol"]):
-            await interaction.followup.send("⚠️ Ya estás en ese equipo.", ephemeral=True)
-            return
+        rol = buscar_club(interaction.guild, nombre)
+        if rol:
+            nombre = nombre_club(rol)
+            if rol in jugador.roles:
+                await interaction.followup.send("⚠️ Ya estás en ese club.", ephemeral=True)
+                return
         if any(p["jugador"] == jugador.id and p["guild"] == interaction.guild_id
                for p in pendientes.values()):
             await interaction.followup.send("⏳ Ya tenés un fichaje pendiente.", ephemeral=True)
             return
         pedido_id = str(interaction.id)
         pedido = {"guild": interaction.guild_id, "jugador": jugador.id,
-                  "equipo": equipo["nombre"], "contrato": limpio(self.contrato.value)}
+                  "equipo": nombre, "contrato": limpio(self.contrato.value)}
         pendientes[pedido_id] = pedido
         try:
             owner = await buscar_owner(interaction.guild)
@@ -261,8 +252,7 @@ class ConfirmarRenuncia(discord.ui.View):
             return
         self.stop()
         canal = canal_mercado(interaction.guild)
-        equipo = buscar_equipo(interaction.guild_id, self.equipo)
-        rol = interaction.guild.get_role(equipo["rol"]) if equipo else None
+        rol = buscar_club(interaction.guild, self.equipo)
         embed = discord.Embed(title="👋 RENUNCIA OFICIAL", color=0xE74C3C,
                               timestamp=discord.utils.utcnow())
         embed.description = f"{interaction.user.mention} deja **{self.equipo}**"
@@ -297,11 +287,11 @@ class RenunciarModal(discord.ui.Modal, title="👋 Renunciar a un equipo"):
     motivo = discord.ui.TextInput(label="Motivo", style=discord.TextStyle.paragraph, max_length=500)
 
     async def on_submit(self, interaction: discord.Interaction):
-        datos = buscar_equipo(interaction.guild_id, self.equipo.value)
-        if datos is None or not interaction.user.get_role(datos["rol"]):
-            await interaction.response.send_message("❌ No estás en ese equipo.", ephemeral=True)
+        rol = buscar_club(interaction.guild, self.equipo.value)
+        if rol is None or rol not in interaction.user.roles:
+            await interaction.response.send_message("❌ No estás en ese club.", ephemeral=True)
             return
-        equipo, motivo = datos["nombre"], limpio(self.motivo.value)
+        equipo, motivo = nombre_club(rol), limpio(self.motivo.value)
         await interaction.response.send_message(
             f"⚠️ ¿Confirmás que te vas de **{equipo}**?\n💬 {motivo}",
             view=ConfirmarRenuncia(equipo, motivo), ephemeral=True,
@@ -356,74 +346,24 @@ async def renunciar(interaction: discord.Interaction):
 
 
 async def autocompletar_equipo(interaction: discord.Interaction, actual: str):
-    return [app_commands.Choice(name=e["nombre"], value=e["nombre"])
-            for e in equipos_de(interaction.guild_id).values()
-            if actual.casefold() in e["nombre"].casefold()][:25]
-
-
-@bot.tree.command(name="crearequipo", description="🛡️ Crear un equipo")
-@app_commands.describe(nombre="Nombre del equipo", escudo="Imagen del escudo (opcional)",
-                       rol="Usar un rol que ya existe (opcional)")
-@app_commands.guild_only()
-@app_commands.default_permissions(administrator=True)
-async def crearequipo(interaction: discord.Interaction,
-                      nombre: app_commands.Range[str, 1, 60],
-                      escudo: discord.Attachment | None = None,
-                      rol: discord.Role | None = None):
-    es_owner = (interaction.user.id == OWNER_ID if OWNER_ID
-                else interaction.user.name == OWNER_USERNAME)
-    if not es_owner:
-        await interaction.response.send_message("❌ Solo el dueño puede crear equipos.", ephemeral=True)
-        return
-    await interaction.response.defer(ephemeral=True)
-    guild = interaction.guild
-    nombre = limpio(nombre)
-    clave = nombre.casefold()
-    del_server = equipos.setdefault(str(guild.id), {})
-
-    async def error(texto):
-        await interaction.followup.send(f"❌ {texto}", ephemeral=True)
-
-    if not nombre or clave in del_server:
-        return await error("Ese equipo ya existe o el nombre está vacío.")
-    extension = None
-    if escudo:
-        extension = Path(escudo.filename).suffix.lower()
-        if extension not in (".png", ".jpg", ".jpeg", ".gif", ".webp") or escudo.size > 5_000_000:
-            return await error("El escudo tiene que ser una imagen de menos de 5 MB.")
-    if rol:
-        if not rol.is_assignable() or rol.permissions.administrator or rol.permissions.manage_guild:
-            return await error("No puedo usar ese rol (está arriba del mío o tiene permisos de admin).")
-        if any(e["rol"] == rol.id for e in del_server.values()):
-            return await error("Ese rol ya es de otro equipo.")
-    try:
-        rol = rol or await guild.create_role(name=nombre, permissions=discord.Permissions.none(), hoist=True)
-        archivo = None
-        if escudo:
-            ESCUDOS.mkdir(exist_ok=True)
-            archivo = f"{rol.id}{extension}"
-            await escudo.save(ESCUDOS / archivo)
-    except discord.HTTPException:
-        return await error("No pude crear el equipo. Necesito el permiso Gestionar roles.")
-    del_server[clave] = {"nombre": nombre, "rol": rol.id, "escudo": archivo}
-    guardar(EQUIPOS, equipos)
-    await interaction.followup.send(f"🛡️ Equipo **{nombre}** creado con el rol {rol.mention}", ephemeral=True)
+    return [app_commands.Choice(name=nombre_club(r), value=nombre_club(r))
+            for r in roles_de_clubes(interaction.guild)
+            if actual.casefold() in nombre_club(r).casefold()][:25]
 
 
 @bot.tree.command(name="plantilla", description="📋 Ver los jugadores de un equipo")
 @app_commands.guild_only()
 @app_commands.autocomplete(equipo=autocompletar_equipo)
 async def plantilla(interaction: discord.Interaction, equipo: str):
-    datos = buscar_equipo(interaction.guild_id, equipo)
-    rol = interaction.guild.get_role(datos["rol"]) if datos else None
+    rol = buscar_club(interaction.guild, equipo)
     if rol is None:
-        await interaction.response.send_message("❌ No encontré ese equipo.", ephemeral=True)
+        await interaction.response.send_message("❌ Ese club no tiene fichajes todavía.", ephemeral=True)
         return
     jugadores = "\n".join(f"⚽ {m.mention}" for m in sorted(rol.members, key=lambda m: m.display_name.casefold()))
-    embed = discord.Embed(title=f"📋 Plantilla de {datos['nombre']}", color=rol.color,
+    embed = discord.Embed(title=f"📋 Plantilla de {nombre_club(rol)}", color=rol.color,
                           description=jugadores[:4000] or "Sin jugadores todavía 🥲")
     embed.set_footer(text=f"👥 {len(rol.members)} jugadores")
-    await interaction.response.send_message(embed=embed, **poner_escudo(embed, datos))
+    await interaction.response.send_message(embed=embed)
 
 
 @bot.tree.command(name="mercado", description="🔓 Abrir o cerrar el mercado de pases")
