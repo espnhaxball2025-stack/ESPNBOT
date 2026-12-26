@@ -18,9 +18,9 @@ from discord.ext import commands
 
 # ───────────── CONFIGURACIÓN ─────────────
 OWNER_USERNAME = "nnahh_arg"   # quien acepta o rechaza los fichajes
-OWNER_ID = 0                   # opcional: tu ID de Discord (más seguro que el nombre)
-CANAL_MERCADO_ID = 0           # 0 = busca un canal con "mercado" en el nombre
-CANAL_ANUNCIOS_ID = 0          # 0 = publica donde uses /anuncios
+OWNER_ID = 1209306943676743740                   # opcional: tu ID de Discord (más seguro que el nombre)
+CANAL_MERCADO_ID = 1452673332724891823           # 0 = busca un canal con "mercado" en el nombre
+CANAL_ANUNCIOS_ID = 1448813375579623514          # 0 = publica donde uses /anuncios
 EMOJI_SIRENA = "sirena"        # nombre del emoji del servidor (si no existe usa 🚨)
 
 CARPETA = Path(__file__).parent
@@ -367,6 +367,11 @@ async def crearequipo(interaction: discord.Interaction,
                       nombre: app_commands.Range[str, 1, 60],
                       escudo: discord.Attachment | None = None,
                       rol: discord.Role | None = None):
+    es_owner = (interaction.user.id == OWNER_ID if OWNER_ID
+                else interaction.user.name == OWNER_USERNAME)
+    if not es_owner:
+        await interaction.response.send_message("❌ Solo el dueño puede crear equipos.", ephemeral=True)
+        return
     await interaction.response.defer(ephemeral=True)
     guild = interaction.guild
     nombre = limpio(nombre)
