@@ -320,6 +320,9 @@ class EspnBot(commands.Bot):
             for guild in self.guilds:  # por servidor: los comandos aparecen al toque
                 self.tree.copy_global_to(guild=guild)
                 await self.tree.sync(guild=guild)
+            # borra los comandos globales que haya dejado un bot anterior
+            self.tree.clear_commands(guild=None)
+            await self.tree.sync()
             self.sincronizado = True
         await self.change_presence(activity=discord.Activity(
             type=discord.ActivityType.watching, name="ESPN Haxball ⚽"))
